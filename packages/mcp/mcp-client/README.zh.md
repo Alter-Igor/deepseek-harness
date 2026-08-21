@@ -27,9 +27,19 @@ MCP 客户端桥接插件：连接外部 [Model Context Protocol](https://modelc
     url: http://localhost:3000/mcp
     headers:
       Authorization: !!js '`Bearer ${process.env.MCP_TOKEN}`'
+
+- id: mcp-oauth
+  name: '@deepseek-ai/dsh-mcp-client'
+  config:
+    serverName: secure
+    transport: streamable-http
+    url: https://identity.example.com/api/mcp
+    oauth:
+      clientId: my-client
+      redirectUrl: http://127.0.0.1:40123/callback
 ```
 
-模型会看到 `mcp__github__create_issue`、`mcp__web__search` 等工具，这与 Claude Code 和 Codex 使用的服务器限定形状相同。HMR（热模块替换）支持热替换：编辑配置项会触发断开 + 重新连接，无需重启进程；`serverName` 不变时会生成完全相同的工具名称。
+对于需要 OAuth 的服务器，请配置 `oauth` 而非静态 `headers` token。模型会看到 `mcp__github__create_issue`、`mcp__web__search` 等工具，这与 Claude Code 和 Codex 使用的服务器限定形状相同。HMR（热模块替换）支持热替换：编辑配置项会触发断开 + 重新连接，无需重启进程；`serverName` 不变时会生成完全相同的工具名称。
 
 ## 配置
 
@@ -43,12 +53,25 @@ MCP 客户端桥接插件：连接外部 [Model Context Protocol](https://modelc
 | `cwd` | stdio | 否 | 子进程工作目录 |
 | `url` | http | 是 | MCP 服务器 URL |
 | `headers` | http | 否 | 额外标头（例如认证 token） |
+| `oauth.clientId` | http | 否 | OAuth 2.1 客户端 id，在授权服务器预先注册，或用于动态注册 |
+| `oauth.redirectUrl` | http | 否 | 接收授权码的回环回调 URL（`http://127.0.0.1:PORT/path`，必须含显式端口） |
+| `oauth.scope` | http | 否 | 空格分隔的 OAuth 作用域；省略时使用服务器的默认作用域集合 |
+| `oauth.tokenFile` | http | 否 | token 存储路径；默认 `<dshHome>/mcp-oauth/<serverName>.json` |
+| `oauth.authorizationTimeoutMs` | http | 否 | 浏览器授权超时（毫秒，默认 300000） |
 | `toolCallTimeoutMs` | 两者 | 否 | 每次 `callTool` 调用的超时（默认 60000） |
 | `failOnStartupError` | 两者 | 否 | 初始连接或工具同步失败时拒绝插件激活（默认 `false`） |
 | `reconnect.enabled` | 两者 | 否 | 连接丢失后自动重新连接（默认 `true`） |
 | `reconnect.initialDelayMs` | 两者 | 否 | 首次重连延迟（毫秒）；每次连续失败尝试翻倍（默认 500） |
 | `reconnect.maxDelayMs` | 两者 | 否 | 退避上限（毫秒）；同时也是重置尝试预算所需的正常运行时长（默认 30000） |
 | `reconnect.maxAttempts` | 两者 | 否 | 每次中断期间连续失败尝试次数上限，超出后彻底放弃（默认 10） |
+
+## OAuth 2.1 授权
+
+需要 OAuth 2.1 的 Streamable HTTP 服务器通过授权码 + PKCE（S256）流程连接。Model Context Protocol SDK 负责 RFC 9728 / RFC 8414 元数据发现、RFC 7591 动态客户端注册、token 交换与刷新；插件提供交互式的一半。
+
+首个已认证请求遇到服务器的 401 质询时开始流程：插件记录授权 URL，并尽力打开默认浏览器。用户授权后，授权服务器重定向到 `oauth.redirectUrl`，本地回调服务器捕获授权码；插件完成交换、注册工具并存储 token。后续启动直接从已存储 token 认证，无需用户交互；过期的访问 token 会使用已存储的刷新 token 刷新；刷新被拒绝（凭据被吊销）时重新运行交互式流程。
+
+token 与已注册客户端信息持久化在 `oauth.tokenFile`（默认 `<dshHome>/mcp-oauth/<serverName>.json`，以 0600 权限原子写入）。`oauth.redirectUrl` 必须是回环主机上的 `http` URL 且带显式端口；动态注册会向授权服务器声明它，预先注册的客户端必须与之完全匹配。浏览器必须能访问回调，因此 harness 与浏览器需运行在同一台机器上。每个服务器一个回调端口：为每个需要 OAuth 的服务器配置互不相同的 `oauth.redirectUrl` 端口。
 
 ## 工具命名
 
@@ -110,6 +133,9 @@ MCP 客户端桥接插件：连接外部 [Model Context Protocol](https://modelc
 
 ## 已知限制与暂缓事项
 
+- **OAuth 仅支持交互式授权码 + PKCE 流程**：client_credentials、JWT-bearer 和设备流程暂缓实现；重定向 URL 必须是带显式端口的回环 `http` URL，且授权服务器必须接受它（动态注册或完全匹配的预注册）。
+- **token 以明文 JSON 存储**（权限 0600）在 harness 主目录下；没有操作系统钥匙串集成。
+- **OAuth 元数据发现每次授权都会执行**：SDK 不在会话之间缓存发现状态。
 - **只桥接 MCP 的工具能力**：资源和提示词没有 harness 消费接口，暂缓实现。
 - **启动超时继承自 MCP SDK**：DSH 尚未公开连接／发现超时。每次 initialize 请求或分页 `tools/list` 请求都使用 SDK 默认的 60 秒，因此在初始同步完成期间，无响应的 server 或 cursor chain 可能同时延迟激活与 teardown。
 - **重连在传输关闭时触发**：崩溃的 stdio 子进程会触发重连；Streamable HTTP 失败通过每次请求以及 SDK 传输自身的 SSE（Server-Sent Events）流恢复机制暴露，因此不可达的 HTTP 服务器会按调用重试，而非由 supervisor 重新 spawn。

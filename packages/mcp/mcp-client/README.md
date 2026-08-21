@@ -27,9 +27,19 @@ One plugin instance per MCP server in `cordis.yml`:
     url: http://localhost:3000/mcp
     headers:
       Authorization: !!js '`Bearer ${process.env.MCP_TOKEN}`'
+
+- id: mcp-oauth
+  name: '@deepseek-ai/dsh-mcp-client'
+  config:
+    serverName: secure
+    transport: streamable-http
+    url: https://identity.example.com/api/mcp
+    oauth:
+      clientId: my-client
+      redirectUrl: http://127.0.0.1:40123/callback
 ```
 
-The model sees `mcp__github__create_issue`, `mcp__web__search`, … — the same server-qualified shape Claude Code and Codex use. HMR hot-swaps: editing the entry triggers disconnect + reconnect without process restart; an unchanged `serverName` reproduces identical tool names.
+For OAuth-protected servers, configure `oauth` instead of a static `headers` token. The model sees `mcp__github__create_issue`, `mcp__web__search`, … — the same server-qualified shape Claude Code and Codex use. HMR hot-swaps: editing the entry triggers disconnect + reconnect without process restart; an unchanged `serverName` reproduces identical tool names.
 
 ## Config
 
@@ -43,12 +53,25 @@ The model sees `mcp__github__create_issue`, `mcp__web__search`, … — the same
 | `cwd` | stdio | no | Working directory for the child process |
 | `url` | http | yes | MCP server URL |
 | `headers` | http | no | Extra headers (e.g. auth tokens) |
+| `oauth.clientId` | http | no | OAuth 2.1 client id, pre-registered with the authorization server or used for dynamic registration |
+| `oauth.redirectUrl` | http | no | Loopback callback URL (`http://127.0.0.1:PORT/path`, explicit port required) where the authorization code arrives |
+| `oauth.scope` | http | no | Space-separated OAuth scopes; omission uses the server's default scope set |
+| `oauth.tokenFile` | http | no | Token store path; defaults to `<dshHome>/mcp-oauth/<serverName>.json` |
+| `oauth.authorizationTimeoutMs` | http | no | Browser authorization timeout in ms (default 300000) |
 | `toolCallTimeoutMs` | both | no | Timeout per `callTool` invocation (default 60000) |
 | `failOnStartupError` | both | no | Reject plugin activation when initial connection or tool synchronization fails (default `false`) |
 | `reconnect.enabled` | both | no | Reconnect automatically after a lost connection (default `true`) |
 | `reconnect.initialDelayMs` | both | no | First reconnect delay in ms; doubles per consecutive failed attempt (default 500) |
 | `reconnect.maxDelayMs` | both | no | Backoff ceiling in ms; also the uptime after which the attempt budget resets (default 30000) |
 | `reconnect.maxAttempts` | both | no | Consecutive failed attempts per outage before giving up for good (default 10) |
+
+## OAuth 2.1 authorization
+
+Streamable HTTP servers that require OAuth 2.1 are connected with the authorization-code + PKCE (S256) flow. The Model Context Protocol SDK performs RFC 9728 / RFC 8414 metadata discovery, RFC 7591 dynamic client registration, token exchange, and refresh; the plugin supplies the interactive half.
+
+On the first authenticated request the server's 401 challenge starts the flow: the plugin logs the authorization URL and best-effort opens the default browser. After the user authorizes, the authorization server redirects to `oauth.redirectUrl`, where a local callback server captures the code; the plugin exchanges it, registers the tools, and stores the tokens. Later starts authenticate from the stored tokens without user interaction; an expired access token is refreshed from the stored refresh token, and a rejected refresh (revoked credentials) re-runs the interactive flow.
+
+Tokens and registered client information persist in `oauth.tokenFile` (default `<dshHome>/mcp-oauth/<serverName>.json`, written atomically with mode 0600). `oauth.redirectUrl` must be an `http` URL on a loopback host with an explicit port; dynamic registration declares it to the authorization server, and a pre-registered client must match it exactly. The browser must reach the callback, so the harness and the browser run on the same machine. One callback port per server: give each OAuth-protected server a distinct `oauth.redirectUrl` port.
 
 ## Tool naming
 
@@ -110,6 +133,9 @@ Append-only; newly visible content follows the reusable request prefix and does 
 
 ## Known Limitations and Deferred Work
 
+- **OAuth supports the interactive authorization-code + PKCE flow only** — client_credentials, JWT-bearer, and device flows are deferred; the redirect URL must be a loopback `http` URL with an explicit port, and the authorization server must accept it (dynamic registration or exact-match pre-registration).
+- **Tokens are stored as plaintext JSON** (mode 0600) under the harness home; there is no OS keychain integration.
+- **OAuth metadata discovery runs per authorization** — the SDK caches no discovery state between sessions.
 - **Tools are the only bridged MCP capability** — Resources and Prompts have no harness consumer and are deferred.
 - **Startup timeout is inherited from the MCP SDK** — DSH does not yet expose a connection/discovery timeout. Each initialize or paginated `tools/list` request uses the SDK's 60-second default, so an unresponsive server or cursor chain can delay both activation and teardown while the initial synchronization settles.
 - **Reconnect triggers on transport close** — a crashed stdio child fires it; Streamable HTTP failures surface per request and through the SDK transport's own SSE-stream recovery, so an unreachable HTTP server is retried per call rather than respawned by the supervisor.

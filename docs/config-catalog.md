@@ -1382,6 +1382,8 @@ export interface StreamableHttpConfig {
   url: string
   /** Additional headers attached to MCP requests. */
   headers: Record<string, string>
+  /** OAuth 2.1 authorization-code + PKCE configuration for OAuth-protected servers. */
+  oauth?: OAuthConfig
   /** Per-tool-call timeout in milliseconds. */
   toolCallTimeoutMs: number
   /** Fail plugin activation when the initial connection or tool synchronization fails. */
@@ -1401,9 +1403,23 @@ export interface ReconnectConfig {
   /** Consecutive failed attempts per outage before giving up for good (default 10). */
   maxAttempts?: number
 }
+
+/** Raw `oauth` config from cordis.yml, validated by {@link resolveOAuthConfig}. */
+export interface OAuthConfig {
+  /** OAuth 2.1 client identifier, pre-registered with the authorization server or used for dynamic registration. */
+  clientId: string
+  /** Local loopback redirect URI where the authorization server sends the code; must include an explicit port. */
+  redirectUrl: string
+  /** Space-separated OAuth scopes to request; omission uses the server's default scope set. */
+  scope?: string
+  /** Token store file; defaults to `<dshHome>/mcp-oauth/<serverName>.json` under the harness home. */
+  tokenFile?: string
+  /** How long to wait for the user to complete authorization in the browser, in milliseconds (default 300000). */
+  authorizationTimeoutMs?: number
+}
 ```
 
-Source: [`packages/mcp/mcp-client/src/index.ts:98`](../packages/mcp/mcp-client/src/index.ts)
+Source: [`packages/mcp/mcp-client/src/index.ts:103`](../packages/mcp/mcp-client/src/index.ts)
 
 <a id="deepseek-aidsh-message-feedback"></a>
 
