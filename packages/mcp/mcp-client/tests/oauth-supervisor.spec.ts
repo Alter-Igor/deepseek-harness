@@ -24,6 +24,13 @@ import { createTransport, isAuthCapable } from '@deepseek-ai/dsh-mcp-client/src/
 import type { Config } from '@deepseek-ai/dsh-mcp-client'
 import { startOAuthFixture, type OAuthFixture } from './oauth-fixture-server.ts'
 
+// apply() constructs the provider with the real defaultOpenBrowser; mock the
+// spawn so test runs never open a real browser tab on the developer's machine.
+const { spawnMock } = vi.hoisted(() => ({
+  spawnMock: vi.fn(() => ({ on: vi.fn(), once: vi.fn() })),
+}))
+vi.mock('node:child_process', () => ({ spawn: spawnMock }))
+
 const testToolSignal = new AbortController().signal
 
 async function mountRegistry(): Promise<Context> {
