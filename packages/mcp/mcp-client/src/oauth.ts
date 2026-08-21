@@ -41,6 +41,10 @@ import { dshHomePath, expandHomePath } from '@deepseek-ai/dsh-home-paths'
 /** How long the browser authorization may take before the attempt gives up (ms). */
 export const DEFAULT_AUTHORIZATION_TIMEOUT_MS = 300_000
 
+/** Bind retries when the callback port is transiently held; the final error is still loud. */
+const CALLBACK_BIND_RETRY_ATTEMPTS = 10
+const CALLBACK_BIND_RETRY_DELAY_MS = 100
+
 /** Minimal logger surface the provider needs; `ctx.logger` satisfies it. */
 export interface OAuthLogger {
   info(message: string): void
@@ -321,10 +325,10 @@ export class DshOAuthClientProvider implements OAuthClientProvider {
     return new Promise<string>((resolvePromise, rejectPromise) => {
       const redirect = this.redirectUrl
       let settled = false
-      // Captured handles: settle closes over the holder so the server and the
-      // timeout can be created as consts after it (their callbacks only fire
-      // asynchronously, after the executor returns).
-      const pending: { server?: Server; timer?: NodeJS.Timeout } = {}
+      // Captured handles: settle closes over the holder so the timer can be
+      // created as a const after it (its callback only fires asynchronously,
+      // after the executor returns); the server is owned by `this.#server`.
+      const pending: { timer?: NodeJS.Timeout } = {}
       const onAbort = (): void => {
         settle(new Error('mcp-client oauth: authorization aborted — the plugin was disposed or reloaded'))
       }
@@ -333,7 +337,10 @@ export class DshOAuthClientProvider implements OAuthClientProvider {
         settled = true
         if (pending.timer !== undefined) clearTimeout(pending.timer)
         this.#authAbort.signal.removeEventListener('abort', onAbort)
-        pending.server?.close()
+        // closeAllConnections forces keep-alive callbacks to end so the close
+        // completes promptly and a new authorization can rebind the port.
+        this.#server?.close()
+        this.#server?.closeAllConnections()
         this.#server = undefined
         if (outcome instanceof Error) rejectPromise(outcome)
         else resolvePromise(outcome)
@@ -359,21 +366,41 @@ export class DshOAuthClientProvider implements OAuthClientProvider {
         const code = requestUrl.searchParams.get('code')
         const state = requestUrl.searchParams.get('state')
         if (error !== null) {
-          settle(new Error(`mcp-client oauth: authorization failed: ${error}`))
+          // Respond before settling: settle tears the server down and would
+          // otherwise destroy the in-flight response socket.
           res.writeHead(400).end('Authorization failed')
+          res.on('finish', () => {
+            settle(new Error(`mcp-client oauth: authorization failed: ${error}`))
+          })
           return
         }
         if (code === null || state !== this.#state) {
-          settle(new Error('mcp-client oauth: authorization callback rejected — missing or mismatched state'))
           res.writeHead(400).end('Invalid authorization response')
+          res.on('finish', () => {
+            settle(new Error('mcp-client oauth: authorization callback rejected — missing or mismatched state'))
+          })
           return
         }
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
         res.end(AUTHORIZATION_COMPLETE_HTML)
-        settle(code)
+        res.on('finish', () => {
+          settle(code)
+        })
       })
-      pending.server = server
-      server.once('error', (error: NodeJS.ErrnoException) => {
+      this.#server = server
+      let bindAttempts = 0
+      server.on('error', (error: NodeJS.ErrnoException) => {
+        // A transient EADDRINUSE (another process or test server briefly
+        // holding the configured port) is retried a bounded number of times;
+        // any other error, or exhaustion, settles with the loud message.
+        if (error.code === 'EADDRINUSE' && bindAttempts < CALLBACK_BIND_RETRY_ATTEMPTS) {
+          bindAttempts += 1
+          setTimeout(() => {
+            if (settled) return
+            server.listen(Number(redirect.port), redirect.hostname.replace(/^\[|\]$/g, ''))
+          }, CALLBACK_BIND_RETRY_DELAY_MS)
+          return
+        }
         settle(
           new Error(
             error.code === 'EADDRINUSE'
