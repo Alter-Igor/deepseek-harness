@@ -16,14 +16,13 @@ import type { AddressInfo } from 'node:net'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
 import {
   createOAuthProvider,
   resolveOAuthConfig,
   type OAuthLogger,
 } from '@deepseek-ai/dsh-mcp-client/src/oauth.ts'
 import { startOAuthFixture, type OAuthFixture } from './oauth-fixture-server.ts'
-
-const testToolSignal = new AbortController().signal
 
 function testLogger(): OAuthLogger {
   return {
@@ -43,7 +42,7 @@ async function freePort(): Promise<number> {
 }
 
 /** Wait until the provider captured the authorization URL it was asked to open. */
-async function waitForAuthorizationUrl(captured: { url?: string }): Promise<string> {
+async function waitForAuthorizationUrl(captured: { url?: string | undefined }): Promise<string> {
   for (let attempt = 0; attempt < 100; attempt++) {
     if (captured.url !== undefined) return captured.url
     await new Promise((resolvePromise) => { setTimeout(resolvePromise, 20) })
@@ -79,7 +78,7 @@ describe('MCP OAuth 2.1 against the fixture', () => {
   let fixture: OAuthFixture
   let home: string
   let resolved: ReturnType<typeof resolveOAuthConfig>
-  let captured: { url?: string }
+  let captured: { url?: string | undefined }
   const logger = testLogger()
 
   beforeAll(async () => {
@@ -117,7 +116,7 @@ describe('MCP OAuth 2.1 against the fixture', () => {
 
     // The first connect blocks on the browser authorization and then fails
     // with the SDK's UnauthorizedError — the documented interactive pattern.
-    const firstConnect = client.connect(transport)
+    const firstConnect = client.connect(transport as Transport)
     const firstRejection = expect(firstConnect).rejects.toThrow()
     const authorizationUrl = await waitForAuthorizationUrl(captured)
     await completeBrowserAuthorization(authorizationUrl)
@@ -130,8 +129,8 @@ describe('MCP OAuth 2.1 against the fixture', () => {
 
     const freshTransport = new StreamableHTTPClientTransport(new URL(fixture.mcpUrl), { authProvider: provider })
     const freshClient = new Client({ name: 'oauth-integration', version: '0.0.1' }, { capabilities: {} })
-    await freshClient.connect(freshTransport)
-    const tools = await freshClient.listTools({ signal: testToolSignal })
+    await freshClient.connect(freshTransport as Transport)
+    const tools = await freshClient.listTools()
     expect(tools.tools.map(tool => tool.name)).toContain('ping')
 
     expect(provider.tokens()?.access_token).toBeDefined()
@@ -147,7 +146,7 @@ describe('MCP OAuth 2.1 against the fixture', () => {
     const transport = new StreamableHTTPClientTransport(new URL(fixture.mcpUrl), { authProvider: provider })
     const client = new Client({ name: 'oauth-integration', version: '0.0.1' }, { capabilities: {} })
 
-    const firstConnect = client.connect(transport)
+    const firstConnect = client.connect(transport as Transport)
     const firstRejection = expect(firstConnect).rejects.toThrow()
     const authorizationUrl = await waitForAuthorizationUrl(captured)
     await completeBrowserAuthorization(authorizationUrl)
@@ -162,8 +161,8 @@ describe('MCP OAuth 2.1 against the fixture', () => {
 
     const freshTransport = new StreamableHTTPClientTransport(new URL(fixture.mcpUrl), { authProvider: provider })
     const freshClient = new Client({ name: 'oauth-integration', version: '0.0.1' }, { capabilities: {} })
-    await freshClient.connect(freshTransport)
-    const tools = await freshClient.listTools({ signal: testToolSignal })
+    await freshClient.connect(freshTransport as Transport)
+    const tools = await freshClient.listTools()
     expect(tools.tools.map(tool => tool.name)).toContain('ping')
     expect(provider.tokens()?.access_token).not.toBe('stale-access')
     expect(fixture.validAccessTokens()).not.toContain('stale-access')
@@ -177,7 +176,7 @@ describe('MCP OAuth 2.1 against the fixture', () => {
     const transport = new StreamableHTTPClientTransport(new URL(fixture.mcpUrl), { authProvider: provider })
     const client = new Client({ name: 'oauth-integration', version: '0.0.1' }, { capabilities: {} })
 
-    const firstConnect = client.connect(transport)
+    const firstConnect = client.connect(transport as Transport)
     const firstRejection = expect(firstConnect).rejects.toThrow()
     const firstUrl = await waitForAuthorizationUrl(captured)
     await completeBrowserAuthorization(firstUrl)
@@ -196,7 +195,7 @@ describe('MCP OAuth 2.1 against the fixture', () => {
 
     const freshTransport = new StreamableHTTPClientTransport(new URL(fixture.mcpUrl), { authProvider: provider })
     const freshClient = new Client({ name: 'oauth-integration', version: '0.0.1' }, { capabilities: {} })
-    const secondConnect = freshClient.connect(freshTransport)
+    const secondConnect = freshClient.connect(freshTransport as Transport)
     const secondRejection = expect(secondConnect).rejects.toThrow()
     const secondUrl = await waitForAuthorizationUrl(captured)
     await completeBrowserAuthorization(secondUrl)
@@ -207,8 +206,8 @@ describe('MCP OAuth 2.1 against the fixture', () => {
 
     const finalTransport = new StreamableHTTPClientTransport(new URL(fixture.mcpUrl), { authProvider: provider })
     const finalClient = new Client({ name: 'oauth-integration', version: '0.0.1' }, { capabilities: {} })
-    await finalClient.connect(finalTransport)
-    const tools = await finalClient.listTools({ signal: testToolSignal })
+    await finalClient.connect(finalTransport as Transport)
+    const tools = await finalClient.listTools()
     expect(tools.tools.map(tool => tool.name)).toContain('ping')
 
     await finalClient.close()

@@ -199,7 +199,12 @@ export async function startOAuthFixture(): Promise<OAuthFixture> {
       }
       if (grantType === 'refresh_token') {
         const refreshToken = params.get('refresh_token')
-        const current = refreshToken !== null ? refreshToAccess.get(refreshToken) : undefined
+        if (refreshToken === null) {
+          res.writeHead(400, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ error: 'invalid_grant', error_description: 'missing refresh_token' }))
+          return
+        }
+        const current = refreshToAccess.get(refreshToken)
         if (current === undefined) {
           res.writeHead(400, { 'content-type': 'application/json' })
           res.end(JSON.stringify({ error: 'invalid_grant', error_description: 'unknown refresh_token' }))

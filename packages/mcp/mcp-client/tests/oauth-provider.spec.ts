@@ -183,6 +183,32 @@ describe('DshOAuthClientProvider', () => {
     expect(provider.clientInformation()).toBeUndefined()
   })
 
+  it('discards a stored client registered under a different oauth configuration', async () => {
+    const first = await createOAuthProvider(resolved, logger, 'mcp-client(t)')
+    await first.saveClientInformation({ client_id: 'registered-client' })
+    await first.saveTokens({ access_token: 'access-1', token_type: 'Bearer' })
+
+    const otherPort = await freePort()
+    const changed = resolveOAuthConfig(
+      { clientId: 'test-client', redirectUrl: `http://127.0.0.1:${otherPort}/callback`, tokenFile: resolved.tokenFile },
+      'mcp-client(t): oauth',
+      't',
+    )
+    const second = await createOAuthProvider(changed, logger, 'mcp-client(t)')
+    expect(second.clientInformation()).toBeUndefined()
+    expect(second.tokens()).toBeUndefined()
+    expect(messages.some(message => message.includes('registered under a different oauth configuration'))).toBe(true)
+  })
+
+  it('discards a stored client from a pre-fingerprint store', async () => {
+    // A store without a clientFingerprint predates identity binding and cannot
+    // be trusted against the current config.
+    await writeFile(resolved.tokenFile, JSON.stringify({ clientInformation: { client_id: 'old-client' } }))
+    const provider = await createOAuthProvider(resolved, logger, 'mcp-client(t)')
+    expect(provider.clientInformation()).toBeUndefined()
+    expect(messages.some(message => message.includes('registered under a different oauth configuration'))).toBe(true)
+  })
+
   it('generates a fresh CSRF state per authorization', async () => {
     const provider = await createOAuthProvider(resolved, logger, 'mcp-client(t)')
     expect(provider.state()).not.toBe(provider.state())

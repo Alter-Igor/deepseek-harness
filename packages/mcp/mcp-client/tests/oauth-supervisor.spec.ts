@@ -133,7 +133,7 @@ describe('mcp-client OAuth supervisor (spec lane)', () => {
       },
       toolCallTimeoutMs: 30_000,
       failOnStartupError: false,
-      reconnect,
+      ...(reconnect !== undefined ? { reconnect } : {}),
     }
   }
 

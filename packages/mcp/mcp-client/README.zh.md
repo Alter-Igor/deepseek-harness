@@ -71,7 +71,7 @@ MCP 客户端桥接插件：连接外部 [Model Context Protocol](https://modelc
 
 首个已认证请求遇到服务器的 401 质询时开始流程：插件记录授权 URL，并尽力打开默认浏览器。用户授权后，授权服务器重定向到 `oauth.redirectUrl`，本地回调服务器捕获授权码；插件完成交换、注册工具并存储 token。后续启动直接从已存储 token 认证，无需用户交互；过期的访问 token 会使用已存储的刷新 token 刷新；刷新被拒绝（凭据被吊销）时重新运行交互式流程。
 
-token 与已注册客户端信息持久化在 `oauth.tokenFile`（默认 `<dshHome>/mcp-oauth/<serverName>.json`，以 0600 权限原子写入）。`oauth.redirectUrl` 必须是回环主机上的 `http` URL 且带显式端口；动态注册会向授权服务器声明它，预先注册的客户端必须与之完全匹配。浏览器必须能访问回调，因此 harness 与浏览器需运行在同一台机器上。每个服务器一个回调端口：为每个需要 OAuth 的服务器配置互不相同的 `oauth.redirectUrl` 端口。
+token 与已注册客户端信息持久化在 `oauth.tokenFile`（默认 `<dshHome>/mcp-oauth/<serverName>.json`，以 0600 权限原子写入）。`oauth.redirectUrl` 必须是回环主机上的 `http` URL 且带显式端口；动态注册会向授权服务器声明它，预先注册的客户端必须与之完全匹配。浏览器必须能访问回调，因此 harness 与浏览器需运行在同一台机器上。每个服务器一个回调端口：为每个需要 OAuth 的服务器配置互不相同的 `oauth.redirectUrl` 端口。已存储的客户端与其注册时的 `clientId`/`redirectUrl` 绑定；更改任一配置都会丢弃已存储的客户端及其 token，下次启动会重新注册并重新授权。
 
 ## 工具命名
 

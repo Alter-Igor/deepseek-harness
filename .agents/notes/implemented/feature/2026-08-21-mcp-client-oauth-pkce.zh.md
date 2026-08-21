@@ -18,7 +18,7 @@ streamable-http 配置新增可选的 `oauth` 块：`clientId`、`redirectUrl`�
 
 ### 持久化 token 存储
 
-token 与已注册客户端信息持久化在 `oauth.tokenFile`（默认 [harness 主目录](../../../../packages/util/home-paths/README.md)下的 `<dshHome>/mcp-oauth/<serverName>.json`），以原子方式（临时文件 + rename）写入，权限 0600，并在加载时做 schema 校验——损坏的存储会降级为未认证并发出警告。重启与 HMR 重连直接从已存储 token 认证，无需用户交互；过期的访问 token 通过 SDK 的 `refreshAuthorization` 刷新；刷新被拒绝（`invalid_grant`）时触发 SDK 的 `invalidateCredentials` 恢复路径，丢弃已存储 token 并重新运行交互式流程。
+token 与已注册客户端信息持久化在 `oauth.tokenFile`（默认 [harness 主目录](../../../../packages/util/home-paths/README.md)下的 `<dshHome>/mcp-oauth/<serverName>.json`），以原子方式（临时文件 + rename）写入，权限 0600，并在加载时做 schema 校验——损坏的存储会降级为未认证并发出警告。已存储的客户端带有其注册时所依据的 oauth 身份（`clientId` + `redirectUrl`）指纹；指纹与当前配置不一致的存储——或指纹出现前的旧存储——会在加载时丢弃该客户端及其 token，因此过期的动态注册客户端绝不会到达授权端点。重启与 HMR 重连直接从已存储 token 认证，无需用户交互；过期的访问 token 通过 SDK 的 `refreshAuthorization` 刷新；刷新被拒绝（`invalid_grant`）时触发 SDK 的 `invalidateCredentials` 恢复路径，丢弃已存储 token 并重新运行交互式流程。
 
 ### 约束
 

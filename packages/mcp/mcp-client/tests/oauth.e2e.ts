@@ -196,7 +196,7 @@ describe('mcp-client OAuth e2e', () => {
     await start
 
     const [issued] = fixture.validAccessTokens()
-    expect(issued).toBeDefined()
+    if (issued === undefined) throw new Error('expected an issued access token')
     fixture.revokeAccessToken(issued)
 
     const result = await ctx.tools.execute({

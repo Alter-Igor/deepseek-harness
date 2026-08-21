@@ -21,7 +21,7 @@
  * @module
  */
 
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
@@ -81,12 +81,29 @@ export interface ResolvedOAuthConfig {
 interface OAuthStore {
   clientInformation?: OAuthClientInformationMixed | undefined
   tokens?: OAuthTokens | undefined
+  /** Fingerprint of the oauth identity this client was registered under; see {@link clientFingerprint}. */
+  clientFingerprint?: string | undefined
 }
 
 const OAuthStoreSchema = z.object({
   clientInformation: OAuthClientInformationSchema.optional(),
   tokens: OAuthTokensSchema.optional(),
+  clientFingerprint: z.string().optional(),
 })
+
+/**
+ * Deterministic fingerprint of the oauth identity a stored client was
+ * registered under. A store whose fingerprint differs from the current config
+ * is discarded at load, so a stale dynamically-registered client can never
+ * reach the authorization endpoint and fail with "unknown client".
+ *
+ * @param clientId - The configured OAuth client identifier.
+ * @param redirectUrl - The configured callback URL.
+ * @returns A stable hex digest of the identity pair.
+ */
+function clientFingerprint(clientId: string, redirectUrl: URL): string {
+  return createHash('sha256').update(`${clientId}\n${redirectUrl.toString()}`).digest('hex')
+}
 
 /** Page served at the callback so the user knows the flow finished. */
 const AUTHORIZATION_COMPLETE_HTML =
@@ -176,6 +193,7 @@ export class DshOAuthClientProvider implements OAuthClientProvider {
   #timeoutMs: number
   #scope: string | undefined
   #openBrowser: (url: string) => void
+  #fingerprint: string
   #authAbort: AbortController = new AbortController()
   #server: Server | undefined
   #codeVerifier: string | undefined
@@ -204,6 +222,7 @@ export class DshOAuthClientProvider implements OAuthClientProvider {
     this.#timeoutMs = oauth.authorizationTimeoutMs
     this.#scope = oauth.scope
     this.#openBrowser = openBrowser
+    this.#fingerprint = clientFingerprint(oauth.clientId, oauth.redirectUrl)
   }
 
   /** Static client metadata used for dynamic registration (RFC 7591). */
@@ -227,9 +246,10 @@ export class DshOAuthClientProvider implements OAuthClientProvider {
     return this.#store.clientInformation
   }
 
-  /** Persist the client information returned by dynamic registration. */
+  /** Persist the client information returned by dynamic registration, bound to the current oauth identity. */
   async saveClientInformation(clientInformation: OAuthClientInformationMixed): Promise<void> {
     this.#store.clientInformation = clientInformation
+    this.#store.clientFingerprint = this.#fingerprint
     await this.#persist()
   }
 
@@ -441,6 +461,16 @@ export async function createOAuthProvider(
   openBrowser: (url: string) => void = defaultOpenBrowser,
 ): Promise<DshOAuthClientProvider> {
   const store = await loadStore(oauth.tokenFile, logger)
+  // A stored client is only trusted when it was registered under the current
+  // oauth identity; a changed clientId or redirectUrl (or a pre-fingerprint
+  // store) discards it and its tokens so the next connect re-registers.
+  const fingerprint = clientFingerprint(oauth.clientId, oauth.redirectUrl)
+  if (store.clientInformation !== undefined && store.clientFingerprint !== fingerprint) {
+    logger.warn('mcp-client oauth: stored client was registered under a different oauth configuration — discarding it and its tokens; the next connect re-registers and re-authorizes')
+    store.clientInformation = undefined
+    store.tokens = undefined
+    store.clientFingerprint = undefined
+  }
   return new DshOAuthClientProvider(oauth, store, logger, label, openBrowser)
 }
 

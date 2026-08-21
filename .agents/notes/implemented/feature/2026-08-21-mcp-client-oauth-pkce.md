@@ -18,7 +18,7 @@ On a 401 challenge the SDK calls `provider.redirectToAuthorization(authorization
 
 ### Durable token store
 
-Tokens and registered client information persist in `oauth.tokenFile` (default `<dshHome>/mcp-oauth/<serverName>.json` under the [harness home](../../../../packages/util/home-paths/README.md)), written atomically (temp file + rename) with mode 0600, and schema-validated on load — a corrupt store degrades to unauthenticated with a warning. Restart and HMR reconnects authenticate from stored tokens without user interaction; an expired access token refreshes through the SDK's `refreshAuthorization`; a rejected refresh (`invalid_grant`) triggers the SDK's `invalidateCredentials` recovery, which drops the stored tokens and re-runs the interactive flow.
+Tokens and registered client information persist in `oauth.tokenFile` (default `<dshHome>/mcp-oauth/<serverName>.json` under the [harness home](../../../../packages/util/home-paths/README.md)), written atomically (temp file + rename) with mode 0600, and schema-validated on load — a corrupt store degrades to unauthenticated with a warning. A stored client carries a fingerprint of the oauth identity (`clientId` + `redirectUrl`) it was registered under; a store whose fingerprint differs from the current config — or a pre-fingerprint store — discards the client and its tokens at load, so a stale dynamically-registered client never reaches the authorization endpoint. Restart and HMR reconnects authenticate from stored tokens without user interaction; an expired access token refreshes through the SDK's `refreshAuthorization`; a rejected refresh (`invalid_grant`) triggers the SDK's `invalidateCredentials` recovery, which drops the stored tokens and re-runs the interactive flow.
 
 ### Constraints
 
