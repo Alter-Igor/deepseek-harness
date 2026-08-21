@@ -17,9 +17,11 @@
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js'
+import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
 import type { Context } from '@deepseek-ai/cordis'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
-import { createTransport } from './transport.ts'
+import { createTransport, isAuthCapable } from './transport.ts'
+import type { DshOAuthClientProvider } from './oauth.ts'
 import { syncTools } from './tools.ts'
 import type { ToolBridgeOptions, ToolDisposers } from './tools.ts'
 import type { Config } from './index.ts'
@@ -118,9 +120,15 @@ export interface ConnectionHandle {
  * @param ctx - Cordis context providing the `tools` registry and logger.
  * @param config - Resolved plugin config selecting the transport and server identity.
  * @param policy - Resolved reconnect policy from {@link resolveReconnectPolicy}.
+ * @param oauthProvider - OAuth provider for streamable-http servers, when configured.
  * @returns Handle with a `ready` promise for startup-await and a `dispose` for teardown.
  */
-export function startConnection(ctx: Context, config: Config, policy: ResolvedReconnectPolicy): ConnectionHandle {
+export function startConnection(
+  ctx: Context,
+  config: Config,
+  policy: ResolvedReconnectPolicy,
+  oauthProvider?: DshOAuthClientProvider,
+): ConnectionHandle {
   const label = `mcp-client(${config.serverName})`
   const opts: ToolBridgeOptions = {
     registrationFailure: 'contain',
@@ -268,8 +276,12 @@ export function startConnection(ctx: Context, config: Config, policy: ResolvedRe
         }
       },
     )
+    // Kept in scope for the OAuth catch path: the interactive flow captures
+    // the authorization code on the failed transport, which then exchanges it.
+    let transport: Transport | undefined
     try {
-      await generation.connect(createTransport(config))
+      transport = createTransport(config, oauthProvider)
+      await generation.connect(transport)
       if (hasClosed()) {
         attemptSettled = true
         generationDown(generation)
@@ -290,6 +302,22 @@ export function startConnection(ctx: Context, config: Config, policy: ResolvedRe
         clientClosed = undefined
         ctx.logger.error(`${label}: failed generation did not close within ${GENERATION_CLOSE_TIMEOUT_MS}ms — reconnect stopped to avoid overlapping server processes; reload the plugin or restart the Host to retry`)
         return
+      }
+      // OAuth: after the user completes the browser authorization the SDK
+      // throws UnauthorizedError with the code captured by the provider.
+      // Exchange it through the transport and retry this attempt once; a
+      // failed exchange retries nothing and funnels into the reconnect loop.
+      const code = oauthProvider?.takePendingCode()
+      if (code !== undefined && transport !== undefined && isAuthCapable(transport)) {
+        let exchanged = false
+        try {
+          ctx.logger.info(`${label}: authorization code received — exchanging for an access token`)
+          await transport.finishAuth(code)
+          exchanged = true
+        } catch (authError) {
+          ctx.logger.error(`${label}: OAuth token exchange failed: ${String(authError)}`)
+        }
+        if (exchanged) return connectGeneration(startup)
       }
       generationDown(generation)
       return
@@ -326,6 +354,9 @@ export function startConnection(ctx: Context, config: Config, policy: ResolvedRe
     ready,
     async dispose(): Promise<void> {
       disposed = true
+      // Abort a pending browser authorization first so a blocked connect
+      // settles promptly instead of waiting out the authorization timeout.
+      oauthProvider?.dispose()
       if (reconnectTimer !== undefined) {
         clearTimeout(reconnectTimer)
         reconnectTimer = undefined
