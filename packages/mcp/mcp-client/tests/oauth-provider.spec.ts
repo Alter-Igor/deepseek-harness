@@ -6,14 +6,21 @@
  * @module
  */
 
+import { EventEmitter } from 'node:events'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
+import { createServer, Server } from 'node:http'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+// defaultOpenBrowser spawns through node:child_process; mock it so the
+// platform-open path is exercised without opening a real browser.
+const { spawnMock } = vi.hoisted(() => ({ spawnMock: vi.fn() }))
+vi.mock('node:child_process', () => ({ spawn: spawnMock }))
 import {
   createOAuthProvider,
+  openCommandForPlatform,
   resolveOAuthConfig,
   type OAuthConfig,
   type OAuthLogger,
@@ -43,11 +50,11 @@ async function freePort(): Promise<number> {
 }
 
 /** Fetch a URL, retrying while the callback server is still coming up. */
-async function fetchWithRetry(url: string, attempts = 50): Promise<Response> {
+async function fetchWithRetry(url: string, init?: RequestInit, attempts = 50): Promise<Response> {
   let lastError: unknown
   for (let attempt = 0; attempt < attempts; attempt++) {
     try {
-      return await fetch(url)
+      return await fetch(url, init)
     } catch (error) {
       lastError = error
       await new Promise((resolvePromise) => { setTimeout(resolvePromise, 20) })
@@ -107,6 +114,11 @@ describe('resolveOAuthConfig', () => {
     expect(() => resolveOAuthConfig({ ...base, authorizationTimeoutMs: 0 }, 'mcp-client(t): oauth', 't'))
       .toThrow('authorizationTimeoutMs must be a positive finite number')
   })
+
+  it('passes scope through to the resolved config', () => {
+    const resolved = resolveOAuthConfig({ ...base, scope: 'mcp read' }, 'mcp-client(t): oauth', 't')
+    expect(resolved.scope).toBe('mcp read')
+  })
 })
 
 describe('DshOAuthClientProvider', () => {
@@ -126,6 +138,10 @@ describe('DshOAuthClientProvider', () => {
     const built = testLogger()
     logger = built.logger
     messages = built.messages
+    // Tests that do not inject an opener reach defaultOpenBrowser; give the
+    // mocked spawn a real EventEmitter child so `child.on('error')` works.
+    spawnMock.mockClear()
+    spawnMock.mockReturnValue(new EventEmitter())
   })
 
   afterEach(async () => {
@@ -292,9 +308,151 @@ describe('DshOAuthClientProvider', () => {
       token_endpoint_auth_method: 'none',
     })
   })
+
+  it('declares the configured scope in client metadata', async () => {
+    const port = await freePort()
+    const withScope = resolveOAuthConfig(
+      { clientId: 'test-client', redirectUrl: `http://127.0.0.1:${port}/callback`, tokenFile: join(home, 'scope.json'), scope: 'mcp read' },
+      'mcp-client(t): oauth',
+      't',
+    )
+    const provider = await createOAuthProvider(withScope, logger, 'mcp-client(t)')
+    expect(provider.clientMetadata.scope).toBe('mcp read')
+  })
+
+  it('serves 404 for a callback path mismatch and 405 for a non-GET callback', async () => {
+    const provider = await createOAuthProvider(resolved, logger, 'mcp-client(t)')
+    provider.state()
+    const wait = provider.redirectToAuthorization(new URL('https://authorization-server.example/authorize'))
+    const rejection = expect(wait).rejects.toThrow('aborted')
+
+    const wrongPath = await fetchWithRetry(`${resolved.redirectUrl.origin}/other`)
+    expect(wrongPath.status).toBe(404)
+
+    const nonGet = await fetchWithRetry(
+      `${resolved.redirectUrl.origin}${resolved.redirectUrl.pathname}?code=abc&state=xyz`,
+      { method: 'POST' },
+    )
+    expect(nonGet.status).toBe(405)
+
+    provider.dispose()
+    await rejection
+  })
+
+  it('recovers when the callback port is transiently held', async () => {
+    const blocked = createServer()
+    await new Promise<void>((resolvePromise) => { blocked.listen(Number(resolved.redirectUrl.port), '127.0.0.1', resolvePromise) })
+    try {
+      const provider = await createOAuthProvider(resolved, logger, 'mcp-client(t)')
+      const state = provider.state()
+      const wait = provider.redirectToAuthorization(new URL('https://authorization-server.example/authorize'))
+      // Free the port before the first bind retry fires.
+      await new Promise((resolvePromise) => { setTimeout(resolvePromise, 50) })
+      await new Promise<void>((resolvePromise) => { blocked.close(() => { resolvePromise() }) })
+      await fetchWithRetry(`${resolved.redirectUrl.origin}${resolved.redirectUrl.pathname}?code=abc&state=${state}`)
+      await wait
+      expect(provider.takePendingCode()).toBe('abc')
+    } finally {
+      await new Promise<void>((resolvePromise) => { blocked.close(() => { resolvePromise() }) }).catch(() => {})
+    }
+  })
+
+  it('ignores a bind retry that fires after the authorization settled', async () => {
+    const blocked = createServer()
+    await new Promise<void>((resolvePromise) => { blocked.listen(Number(resolved.redirectUrl.port), '127.0.0.1', resolvePromise) })
+    try {
+      const provider = await createOAuthProvider(resolved, logger, 'mcp-client(t)')
+      provider.state()
+      const wait = provider.redirectToAuthorization(new URL('https://authorization-server.example/authorize'))
+      const rejection = expect(wait).rejects.toThrow('aborted')
+      // Let the first bind fail and schedule its retry before settling, so a
+      // pending retry observes the settled flag when it fires.
+      await new Promise((resolvePromise) => { setTimeout(resolvePromise, 150) })
+      provider.dispose()
+      await new Promise((resolvePromise) => { setTimeout(resolvePromise, 250) })
+      await rejection
+    } finally {
+      await new Promise<void>((resolvePromise) => { blocked.close(() => { resolvePromise() }) }).catch(() => {})
+    }
+  })
+
+  it('reports a non-EADDRINUSE callback server failure', async () => {
+    const listenSpy = vi.spyOn(Server.prototype, 'listen').mockImplementation(function (this: Server) {
+      process.nextTick(() => {
+        this.emit('error', Object.assign(new Error('listen failed'), { code: 'EADDRNOTAVAIL' }))
+      })
+      return this
+    })
+    try {
+      const provider = await createOAuthProvider(resolved, logger, 'mcp-client(t)')
+      provider.state()
+      await expect(provider.redirectToAuthorization(new URL('https://authorization-server.example/authorize')))
+        .rejects.toThrow('callback server failed: Error: listen failed')
+    } finally {
+      listenSpy.mockRestore()
+    }
+  })
+
+  it('default browser open spawns the platform command and swallows child errors', async () => {
+    const child = new EventEmitter()
+    spawnMock.mockReturnValue(child)
+    const port = await freePort()
+    const cfg = resolveOAuthConfig(
+      { clientId: 'test-client', redirectUrl: `http://127.0.0.1:${port}/callback`, tokenFile: join(home, 'browser.json') },
+      'mcp-client(t): oauth',
+      't',
+    )
+    // No opener injected: the provider uses the platform default.
+    const provider = await createOAuthProvider(cfg, logger, 'mcp-client(t)')
+    const state = provider.state()
+    const wait = provider.redirectToAuthorization(new URL('https://authorization-server.example/authorize'))
+
+    expect(spawnMock).toHaveBeenCalledTimes(1)
+    const expected = process.platform === 'win32' ? 'cmd' : process.platform === 'darwin' ? 'open' : 'xdg-open'
+    expect(spawnMock.mock.calls[0]?.[0]).toBe(expected)
+
+    // A failed spawn is swallowed: the logged URL remains the fallback.
+    child.emit('error', new Error('ENOENT'))
+
+    await fetchWithRetry(`${cfg.redirectUrl.origin}${cfg.redirectUrl.pathname}?code=abc&state=${state}`)
+    await wait
+    expect(provider.takePendingCode()).toBe('abc')
+  })
+
+  it('invalidateCredentials clears only the requested scope', async () => {
+    const provider = await createOAuthProvider(resolved, logger, 'mcp-client(t)')
+    await provider.saveClientInformation({ client_id: 'registered-client' })
+    await provider.saveTokens({ access_token: 'access-1', token_type: 'Bearer' })
+    provider.saveCodeVerifier('verifier-1')
+
+    await provider.invalidateCredentials('client')
+    expect(provider.clientInformation()).toBeUndefined()
+    expect(provider.tokens()).toEqual({ access_token: 'access-1', token_type: 'Bearer' })
+    expect(provider.codeVerifier()).toBe('verifier-1')
+
+    await provider.invalidateCredentials('verifier')
+    expect(() => provider.codeVerifier()).toThrow('requested before it was saved')
+    expect(provider.tokens()).toEqual({ access_token: 'access-1', token_type: 'Bearer' })
+
+    await provider.invalidateCredentials('discovery')
+    expect(provider.tokens()).toEqual({ access_token: 'access-1', token_type: 'Bearer' })
+
+    await provider.invalidateCredentials('tokens')
+    expect(provider.tokens()).toBeUndefined()
+
+    const reloaded = await createOAuthProvider(resolved, logger, 'mcp-client(t)')
+    expect(reloaded.tokens()).toBeUndefined()
+    expect(reloaded.clientInformation()).toBeUndefined()
+  })
 })
 
 describe('browser open', () => {
+  it('selects the platform open command', () => {
+    expect(openCommandForPlatform('https://as.example/authorize', 'win32')).toEqual(['cmd', ['/c', 'start', '', 'https://as.example/authorize']])
+    expect(openCommandForPlatform('https://as.example/authorize', 'darwin')).toEqual(['open', ['https://as.example/authorize']])
+    expect(openCommandForPlatform('https://as.example/authorize', 'linux')).toEqual(['xdg-open', ['https://as.example/authorize']])
+  })
+
   it('completes the authorization with a no-op opener (headless/CI)', async () => {
     const home = await mkdtemp(join(tmpdir(), 'dsh-oauth-browser-'))
     try {

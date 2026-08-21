@@ -333,9 +333,10 @@ export class DshOAuthClientProvider implements OAuthClientProvider {
         settle(new Error('mcp-client oauth: authorization aborted — the plugin was disposed or reloaded'))
       }
       const settle = (outcome: string | Error): void => {
+        /* v8 ignore next 2 -- defensive double-settle guard; the racing abort/finish pair is not deterministically testable */
         if (settled) return
         settled = true
-        if (pending.timer !== undefined) clearTimeout(pending.timer)
+        clearTimeout(pending.timer)
         this.#authAbort.signal.removeEventListener('abort', onAbort)
         // closeAllConnections forces keep-alive callbacks to end so the close
         // completes promptly and a new authorization can rebind the port.
@@ -347,6 +348,7 @@ export class DshOAuthClientProvider implements OAuthClientProvider {
       }
       this.#authAbort.signal.addEventListener('abort', onAbort, { once: true })
       const server = createServer((req, res) => {
+        /* v8 ignore start -- node:http always sets req.url to a parseable string; the `?? '/'` fallback and catch are unreachable */
         let requestUrl: URL
         try {
           requestUrl = new URL(req.url ?? '/', redirect)
@@ -354,6 +356,7 @@ export class DshOAuthClientProvider implements OAuthClientProvider {
           res.writeHead(400).end('Bad request')
           return
         }
+        /* v8 ignore stop */
         if (requestUrl.pathname !== redirect.pathname) {
           res.writeHead(404).end('Not found')
           return
@@ -441,10 +444,17 @@ export async function createOAuthProvider(
   return new DshOAuthClientProvider(oauth, store, logger, label, openBrowser)
 }
 
-/** Platform command for opening a URL in the default browser. */
-function openCommandForPlatform(url: string): [string, string[]] {
-  if (process.platform === 'win32') return ['cmd', ['/c', 'start', '', url]]
-  if (process.platform === 'darwin') return ['open', [url]]
+/**
+ * Platform command for opening a URL in the default browser. The platform is
+ * an explicit parameter so every branch is covered regardless of the host.
+ *
+ * @param url - The URL to open.
+ * @param platform - The operating system to select for; defaults to the current platform.
+ * @returns The command and its arguments.
+ */
+export function openCommandForPlatform(url: string, platform: NodeJS.Platform = process.platform): [string, string[]] {
+  if (platform === 'win32') return ['cmd', ['/c', 'start', '', url]]
+  if (platform === 'darwin') return ['open', [url]]
   return ['xdg-open', [url]]
 }
 

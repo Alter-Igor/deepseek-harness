@@ -17,7 +17,6 @@
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js'
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
 import type { Context } from '@deepseek-ai/cordis'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import { createTransport, isAuthCapable } from './transport.ts'
@@ -276,11 +275,10 @@ export function startConnection(
         }
       },
     )
-    // Kept in scope for the OAuth catch path: the interactive flow captures
-    // the authorization code on the failed transport, which then exchanges it.
-    let transport: Transport | undefined
+    // A fresh transport per attempt, kept in scope for the OAuth catch path,
+    // which exchanges the captured code on the failed transport.
+    const transport = createTransport(config, oauthProvider)
     try {
-      transport = createTransport(config, oauthProvider)
       await generation.connect(transport)
       if (hasClosed()) {
         attemptSettled = true
@@ -308,7 +306,8 @@ export function startConnection(
       // Exchange it through the transport and retry this attempt once; a
       // failed exchange retries nothing and funnels into the reconnect loop.
       const code = oauthProvider?.takePendingCode()
-      if (code !== undefined && transport !== undefined && isAuthCapable(transport)) {
+      /* v8 ignore next 2 -- an oauth provider implies the streamable-http transport, whose SDK implementation always exposes finishAuth */
+      if (code !== undefined && isAuthCapable(transport)) {
         let exchanged = false
         try {
           ctx.logger.info(`${label}: authorization code received — exchanging for an access token`)

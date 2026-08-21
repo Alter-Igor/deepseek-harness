@@ -44,6 +44,8 @@ export interface OAuthFixture {
   revokeAccessToken(token: string): void
   /** Revoke a refresh token so the next refresh fails with invalid_grant. */
   revokeRefreshToken(token: string): void
+  /** Make the next authorization_code token exchange fail with HTTP 500 (recovery tests). */
+  failNextTokenExchange(): void
 }
 
 function s256Challenge(verifier: string): string {
@@ -81,6 +83,7 @@ export async function startOAuthFixture(): Promise<OAuthFixture> {
   const pendingCodes = new Map<string, PendingAuthorization>()
   const registeredRedirectUris = new Map<string, string[]>()
   let registrations = 0
+  let failTokenExchange = false
 
   function issueTokens(): { accessToken: string; refreshToken: string } {
     const accessToken = `access-${randomUUID()}`
@@ -183,6 +186,12 @@ export async function startOAuthFixture(): Promise<OAuthFixture> {
           res.end(JSON.stringify({ error: 'invalid_grant', error_description: 'code, verifier, or redirect mismatch' }))
           return
         }
+        if (failTokenExchange) {
+          failTokenExchange = false
+          res.writeHead(500, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ error: 'server_error' }))
+          return
+        }
         const { accessToken, refreshToken } = issueTokens()
         res.writeHead(200, { 'content-type': 'application/json' })
         res.end(JSON.stringify({ access_token: accessToken, token_type: 'Bearer', expires_in: 3600, refresh_token: refreshToken, scope: 'mcp' }))
@@ -254,5 +263,6 @@ export async function startOAuthFixture(): Promise<OAuthFixture> {
     close: () => new Promise<void>((resolvePromise) => { server.close(() => { resolvePromise() }) }),
     revokeAccessToken: (token: string) => { validTokens.delete(token) },
     revokeRefreshToken: (token: string) => { refreshToAccess.delete(token) },
+    failNextTokenExchange: () => { failTokenExchange = true },
   }
 }
