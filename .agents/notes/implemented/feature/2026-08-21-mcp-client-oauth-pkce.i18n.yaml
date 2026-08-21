@@ -3,4 +3,4 @@
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/implemented/feature/2026-08-21-mcp-client-oauth-pkce.md
 2026-08-21-mcp-client-oauth-pkce.md: 06cce2a4d1509086e2572458eabb4eea28bb09da
-2026-08-21-mcp-client-oauth-pkce.zh.md: a6b342c4eacf997951be0bd0573115b8ecdc9b1d
+2026-08-21-mcp-client-oauth-pkce.zh.md: 5bc3c4d3a6aaed0a471e359060326a1f89f7e8b5

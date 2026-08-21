@@ -6,7 +6,7 @@ Status: implemented
 
 ## Problem
 
-需要 OAuth 的 MCP 服务器（[MCP 授权规范](https://modelcontextprotocol.io/specification/draft/basic/authorization)，基于 OAuth 2.1）会以 401 `WWW-Authenticate` 头发起质询，并要求 RFC 9728 受保护资源发现、RFC 8414 授权服务器发现、RFC 7591 动态客户端注册以及带 S256 的授权码 + PKCE 流程。[MCP 客户端插件](2026-07-07-mcp-client-plugin.md)此前仅用静态 `headers` 连接 streamable-http 服务器，因此符合规范的 OAuth 服务器永远无法连通——SDK 的 `OAuthClientProvider` 接缝没有接入任何实现，传输层对每个请求都报出 `UnauthorizedError`。
+需要 OAuth 的 MCP 服务器（[MCP 授权规范](https://modelcontextprotocol.io/specification/draft/basic/authorization)，基于 OAuth 2.1）会以 401 `WWW-Authenticate` 头发起质询，并要求 RFC 9728 受保护资源发现、RFC 8414 授权服务器发现、RFC 7591 动态客户端注册以及带 S256 的授权码 + PKCE 流程。[MCP 客户端插件](2026-07-07-mcp-client-plugin.zh.md)此前仅用静态 `headers` 连接 streamable-http 服务器，因此符合规范的 OAuth 服务器永远无法连通——SDK 的 `OAuthClientProvider` 接缝没有接入任何实现，传输层对每个请求都报出 `UnauthorizedError`。
 
 ## Decision
 
@@ -18,7 +18,7 @@ streamable-http 配置新增可选的 `oauth` 块：`clientId`、`redirectUrl`�
 
 ### 持久化 token 存储
 
-token 与已注册客户端信息持久化在 `oauth.tokenFile`（默认 [harness 主目录](../../../../packages/util/home-paths/README.md)下的 `<dshHome>/mcp-oauth/<serverName>.json`），以原子方式（临时文件 + rename）写入，权限 0600，并在加载时做 schema 校验——损坏的存储会降级为未认证并发出警告。已存储的客户端带有其注册时所依据的 oauth 身份（`clientId` + `redirectUrl`）指纹；指纹与当前配置不一致的存储——或指纹出现前的旧存储——会在加载时丢弃该客户端及其 token，因此过期的动态注册客户端绝不会到达授权端点。重启与 HMR 重连直接从已存储 token 认证，无需用户交互；过期的访问 token 通过 SDK 的 `refreshAuthorization` 刷新；刷新被拒绝（`invalid_grant`）时触发 SDK 的 `invalidateCredentials` 恢复路径，丢弃已存储 token 并重新运行交互式流程。
+token 与已注册客户端信息持久化在 `oauth.tokenFile`（默认 [harness 主目录](../../../../packages/util/home-paths/README.zh.md)下的 `<dshHome>/mcp-oauth/<serverName>.json`），以原子方式（临时文件 + rename）写入，权限 0600，并在加载时做 schema 校验——损坏的存储会降级为未认证并发出警告。已存储的客户端带有其注册时所依据的 oauth 身份（`clientId` + `redirectUrl`）指纹；指纹与当前配置不一致的存储——或指纹出现前的旧存储——会在加载时丢弃该客户端及其 token，因此过期的动态注册客户端绝不会到达授权端点。重启与 HMR 重连直接从已存储 token 认证，无需用户交互；过期的访问 token 通过 SDK 的 `refreshAuthorization` 刷新；刷新被拒绝（`invalid_grant`）时触发 SDK 的 `invalidateCredentials` 恢复路径，丢弃已存储 token 并重新运行交互式流程。
 
 ### 约束
 
